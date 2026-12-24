@@ -25,7 +25,7 @@ HIDAPI = "/opt/homebrew/lib/libhidapi.dylib"  # brew install hidapi
 
 # The .vil format has no specification, so the Vial sources read and write it.
 VIAL_GUI = "https://github.com/vial-kb/vial-gui"
-VIAL_GUI_COMMIT = "aef8222"
+VIAL_GUI_COMMIT = "aef8222a2d0429a183b2ed692d5f9efcfd383f08"
 VIAL_GUI_DIR = Path.home() / ".cache/hpd_layout" / f"vial-gui-{VIAL_GUI_COMMIT}"
 
 READ_VIA = {0x01, 0x02, 0x08, 0x0C, 0x0D, 0x0E, 0x11, 0x12}
@@ -112,7 +112,7 @@ class Device:
 def load_vial():
     if not VIAL_GUI_DIR.exists():
         subprocess.run(["git", "clone", "-q", VIAL_GUI, str(VIAL_GUI_DIR)], check=True)
-    subprocess.run(["git", "checkout", "-q", VIAL_GUI_COMMIT], cwd=VIAL_GUI_DIR, check=True)
+    subprocess.run(["git", "checkout", "-q", "--detach", VIAL_GUI_COMMIT], cwd=VIAL_GUI_DIR, check=True)
 
     # Vial imports its own hidapi build at start. Device replaces it here.
     hid = types.ModuleType("hid")
@@ -141,7 +141,18 @@ def unlock(keyboard):
             print("Unlocked, release the keys", flush=True)
             return
         time.sleep(0.1)
-    sys.exit("The keyboard stayed locked, nothing was written")
+    sys.exit("The keyboard was not unlocked, nothing was written")
+
+
+def lock(keyboard):
+    try:
+        keyboard.lock()
+        # The firmware ignores the lock command while it waits for the unlock keys.
+        locked = not keyboard.get_unlock_status() and not keyboard.get_unlock_in_progress()
+    except RuntimeError:
+        locked = False
+    if not locked:
+        print("The keyboard is not locked, replug it", file=sys.stderr)
 
 
 def read_keyboard(device, Keyboard):
@@ -191,21 +202,24 @@ def restore(device, path, Keyboard, QmkSettings):
     keyboard = read_keyboard(device, Keyboard)
     if keyboard.keyboard_id != expected["uid"]:
         sys.exit("The backup belongs to another keyboard")
-    # A locked keyboard silently ignores macros and QK_BOOT.
-    unlock(keyboard)
-    keyboard.restore_layout(json.dumps({**expected, "settings": {}}).encode())
+    settings = {}
     for key, value in expected["settings"].items():
         qsid = int(key)
         if keyboard.settings.get(qsid) == value:
             continue
         if QmkSettings.is_qsid_supported(qsid):
-            raw = QmkSettings.qsid_serialize(qsid, value)
+            settings[qsid] = QmkSettings.qsid_serialize(qsid, value)
         elif qsid in keyboard.setting_widths:
-            raw = value.to_bytes(keyboard.setting_widths[qsid], "little")
-        else:
-            continue
-        keyboard.usb_send(device, struct.pack("<BBH", VIAL_PREFIX, VIAL_SETTING_SET, qsid) + raw, retries=20)
-    keyboard.lock()
+            settings[qsid] = value.to_bytes(keyboard.setting_widths[qsid], "little")
+
+    try:
+        # A locked keyboard silently ignores macros and QK_BOOT.
+        unlock(keyboard)
+        keyboard.restore_layout(json.dumps({**expected, "settings": {}}).encode())
+        for qsid, raw in settings.items():
+            keyboard.usb_send(device, struct.pack("<BBH", VIAL_PREFIX, VIAL_SETTING_SET, qsid) + raw, retries=20)
+    finally:
+        lock(keyboard)
 
     mismatches = differences(expected, snapshot(device, Keyboard))
     if mismatches:
