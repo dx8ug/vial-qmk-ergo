@@ -4,6 +4,8 @@
 #include "via.h"
 #include "raw_hid.h"
 #include "ergohaven_rgb.h"
+#include "quantum.h"
+#include "src/eh_ruen.h"
 #ifdef EH_SM62_SPLIT_RUNTIME_ENABLE
 #    include <stddef.h>
 #    include "src/eh_settings.h"
@@ -697,7 +699,12 @@ hid_data_t *get_hid_data(void) {
     return &hid_data;
 }
 
+#define HID_HELLO_TIMEOUT_MS 75000 // 2.5x host PING interval (30s)
+
 static uint32_t hid_sync_time = 0;
+// volatile: flag is written from process_raw_hid_data (USB or RPC-sync callback context)
+// and read from housekeeping_task_hid; -O2 may otherwise cache the read across calls.
+static volatile bool hid_force_resync = false;
 static uint32_t time_sync_time, host_status_time;
 static bool time_received, host_status_seen, host_online;
 static bool volume_received;
@@ -726,7 +733,7 @@ static void sm62_hid_relay_task(void);
 
 
 bool is_hid_active(void) {
-    return (hid_sync_time != 0) && timer_elapsed32(hid_sync_time) < 61 * 1000;
+    return (hid_sync_time != 0) && timer_elapsed32(hid_sync_time) < HID_HELLO_TIMEOUT_MS;
 }
 
 bool is_hid_volume_active(void) {
@@ -783,14 +790,24 @@ typedef enum {
     _SM62_KEY_EVENT = 0xB0,
     _MEDIA_PROGRESS = 0xB1,
     _SM62_MEDIA_TITLE_CHUNK = 0xBB, /* offset, total UTF-8 bytes, up to 29 bytes */
+    _HID_HELLO = 0xBB, // host liveness ping, must match qmk-hid-host
 
     _RELAY_FROM_DEVICE = 0xCC,
     _RELAY_TO_DEVICE,
+
+    _HID_KB_STATE = 0xDD,
 } hid_data_type;
 
 typedef enum {
     _POINTING = 10,
 } relay_data_type;
+
+typedef enum {
+    _HID_LAYER = 1,
+    _HID_LANG,
+    _HID_MAC_MODE,
+    _HID_RUEN_LAYOUT,
+} hid_kb_state_subtype;
 
 #if defined(KEYBOARD_ergohaven_sm62)
 /* SM62 title assembly is atomic: never expose a partial UTF-8 sequence or
@@ -1012,6 +1029,16 @@ bool process_raw_hid_data(uint8_t *data, uint8_t length) {
                     break;
             }
             new_hid_data = true;
+            break;
+
+#if !defined(KEYBOARD_ergohaven_sm62) // SM62 uses 0xBB for media title chunks.
+        case _HID_HELLO:
+            // data[2] == 1 marks the first HELLO of a connection: the host has no state yet
+            // and needs a full resync. A periodic ping only refreshes the timeout.
+            if (data[2] == 1) hid_force_resync = true;
+            hid_sync_time = timer_read32();
+            return true;
+#endif
 
         default:
             break;
@@ -1084,6 +1111,62 @@ static bool process_via_custom_lighting(uint8_t *data, uint8_t length) {
 #endif
 
     return false;
+}
+
+static void hid_send_kb_state(uint8_t subtype, uint8_t value) {
+    uint8_t data[32] = {0};
+    data[0] = _HID_KB_STATE;
+    data[1] = subtype;
+    data[2] = value;
+    raw_hid_send(data, 32);
+}
+
+void hid_send_layer_change(uint8_t layer) {
+    hid_send_kb_state(_HID_LAYER, layer);
+}
+
+void hid_send_lang_change(uint8_t lang) {
+    hid_send_kb_state(_HID_LANG, lang);
+}
+
+void hid_send_mac_mode(bool mac) {
+    hid_send_kb_state(_HID_MAC_MODE, mac ? 1 : 0);
+}
+
+void hid_send_ruen_layout(bool mac) {
+    hid_send_kb_state(_HID_RUEN_LAYOUT, mac ? 1 : 0);
+}
+
+void housekeeping_task_hid(void) {
+    static bool    hid_was_active = false;
+    static uint8_t prev_layer     = 0xFF;
+    static uint8_t prev_lang      = 0xFF;
+    static uint8_t prev_mac       = 0xFF;
+    static uint8_t prev_ruen_lo   = 0xFF;
+
+    bool hid_now = is_hid_active();
+    if (hid_now) {
+        uint8_t cur_layer   = get_highest_layer(layer_state | default_layer_state);
+        uint8_t cur_lang    = get_cur_lang();
+        uint8_t cur_mac     = keymap_config.swap_lctl_lgui ? 1 : 0;
+        uint8_t cur_ruen_lo = get_ruen_mac_layout() ? 1 : 0;
+
+        // Only master owns the USB endpoint, so resync sends are master's job.
+        // Slave's raw_hid_send is a no-op on USB split, but skipping the whole block
+        // avoids redundant compute and protects against transports where it wouldn't be.
+        bool full_sync   = !hid_was_active || (is_keyboard_master() && hid_force_resync);
+        hid_force_resync = false;
+        if (full_sync || prev_layer != cur_layer) hid_send_layer_change(cur_layer);
+        if (full_sync || prev_lang != cur_lang) hid_send_lang_change(cur_lang);
+        if (full_sync || prev_mac != cur_mac) hid_send_mac_mode(cur_mac);
+        if (full_sync || prev_ruen_lo != cur_ruen_lo) hid_send_ruen_layout(cur_ruen_lo);
+
+        prev_layer   = cur_layer;
+        prev_lang    = cur_lang;
+        prev_mac     = cur_mac;
+        prev_ruen_lo = cur_ruen_lo;
+    }
+    hid_was_active = hid_now;
 }
 
 #if defined(SPLIT_KEYBOARD) && (defined(OLED_ENABLE) || defined(EH_HAS_DISPLAY) || defined(EH_FORCE_SPLIT_HID_SYNC))

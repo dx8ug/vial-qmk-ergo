@@ -55,6 +55,16 @@ void hid_housekeeping_task(void);
 
 void hid_send_pointing_mode(pointing_mode_t mode);
 
+void hid_send_layer_change(uint8_t layer);
+
+void hid_send_lang_change(uint8_t lang);
+
+void hid_send_mac_mode(bool mac);
+
+void hid_send_ruen_layout(bool mac);
+
+void housekeeping_task_hid(void);
+
 #ifdef EH_APP_LAYOUT_ENABLE
 void hid_app_layout_changed_kb(void);
 bool hid_app_layout_process_packet(uint8_t *data, uint8_t length);
