@@ -29,12 +29,23 @@ Sparse-checkout (cone mode) limits `keyboards/` to `keyboards/ergohaven/` and `l
 
 ## Build and flash
 
+1. Build once, and keep a copy whose name carries the version and the build time. `EH_PRINFO` types the same build time, so the owner can match a file to the keyboard:
+
 ```bash
-qmk compile -kb ergohaven/hpd/rev2 -km v2_enc_ball_owner
+fw=ergohaven_hpd_rev2_v2_enc_ball_owner
+v() { sed -n "s/^#define $1 \"\(.*\)\"/\1/p" .build/obj_$fw/src/version.h; }
+qmk compile -kb ergohaven/hpd/rev2 -km v2_enc_ball_owner &&
+out=~/keyboard-firmware/${fw}_$(v QMK_VERSION | sed 's/-dirty$//')_$(v QMK_BUILDDATE | tr -d :).uf2 &&
+cp "$fw.uf2" "$out" && echo "$out"
 ```
 
-- The same `.uf2` goes to both halves. Flash each half through its own USB port. Hold the outer top corner key while you plug the half in, or double-press `Reset`, then copy the file to the `RPI-RP2` drive.
-- Every build gets a random `BUILD_ID`, so the first boot of a new build resets the memory to the layout in the code. A trial in Vial that is not in the code is lost. The corner key resets the memory too, even when no file is copied.
+2. Run `qmk flash <that file>` in the background. It waits up to 10 minutes for the `RPI-RP2` drive and writes the file.
+3. Ask the owner to press `QK_BOOT`: hold the right `Backspace` and press the top outer corner key of the right half. Only the half with the USB cable enters the bootloader. If the key does not work, the owner double-presses `Reset` on that half.
+4. Wait until the command ends. Ask the owner to move the cable to the other half, then repeat steps 2 and 3 with the same file.
+
+- Give `qmk flash` the file, not `-kb` and `-km`: with those it builds again, and the halves get different builds.
+- Every build gets a random `BUILD_ID`, so the first boot of a new build resets the memory to the layout in the code. A trial in Vial that is not in the code is lost. Back up before the flash and compare after it, see [Layout](#layout).
+- Holding the outer top corner key while a half is plugged in also enters the bootloader. It resets the memory too, even when no file is written.
 
 ## Layout
 
