@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-This fork of [ergohaven/vial-qmk](https://github.com/ergohaven/vial-qmk) (QMK + Vial) maintains firmware for one keyboard: **HPD v2 with the encoder and trackball modules**, target `ergohaven/hpd/rev2:v2_enc_ball`. The other boards in the tree come from upstream and are not maintained here.
+This fork of [ergohaven/vial-qmk](https://github.com/ergohaven/vial-qmk) (QMK + Vial) maintains firmware for one keyboard: **HPD v2 with the encoder and trackball modules**, target `ergohaven/hpd/rev2:v2_enc_ball_owner`. The other boards in the tree come from upstream and are not maintained here.
 
 ## Hard Rules
 
@@ -21,6 +21,7 @@ This fork of [ergohaven/vial-qmk](https://github.com/ergohaven/vial-qmk) (QMK + 
 - **HID state reporting**: `hid.c`, `hid.h`, `ergohaven_main.c`. See [HID protocol](#hid-protocol).
 - **Bilateral combinations** (home row mods): `quantum/action.c`, enabled in `hpd/rev2/config.h`, described in `docs/tap_hold.md`.
 - **Layout backup tool**: `util/hpd_layout.py`.
+- **Owner layout**: `keyboards/ergohaven/hpd/keymaps/v2_enc_ball_owner`. See [Layout](#layout). The keymap takes its config, rules and Vial definition from the stock `v2_enc_ball`, which stays as upstream ships it.
 
 ## Working Tree
 
@@ -29,18 +30,33 @@ Sparse-checkout (cone mode) limits `keyboards/` to `keyboards/ergohaven/` and `l
 ## Build and flash
 
 ```bash
-qmk compile -kb ergohaven/hpd/rev2 -km v2_enc_ball
+qmk compile -kb ergohaven/hpd/rev2 -km v2_enc_ball_owner
 ```
 
 - The same `.uf2` goes to both halves. Flash each half through its own USB port. Hold the outer top corner key while you plug the half in, or double-press `Reset`, then copy the file to the `RPI-RP2` drive.
-- Every build gets a random `BUILD_ID`, so a flash resets the layout to `keymap.c`. The owner's layout lives only in the keyboard. Back it up before a flash and restore it after:
+- Every build gets a random `BUILD_ID`, so the first boot of a new build resets the memory to the layout in the code. A trial in Vial that is not in the code is lost. The corner key resets the memory too, even when no file is copied.
+
+## Layout
+
+The source of truth is `keymap.c` of `v2_enc_ball_owner`. Vial is for trials without a flash. To move a trial into the code:
+
+1. Back up the keyboard. The command only reads:
 
 ```bash
-uv run --script util/hpd_layout.py backup  ~/keyboard-firmware/layouts/hpd_vNN.vil
-uv run --script util/hpd_layout.py restore ~/keyboard-firmware/layouts/hpd_vNN.vil
+uv run --script util/hpd_layout.py backup ~/keyboard-firmware/layouts/hpd_vNN.vil
 ```
 
-- `restore` writes to the keyboard: ask the owner first. It waits up to 90 seconds until the owner holds the two unlock keys, so tell the owner to hold them before you start it.
+2. Move the difference from the previous backup into `keymap.c`. Layers and the encoder are in `keymaps` and `encoder_map`. The tables below them hold the macros, tap dances, combos, alt repeat keys and settings. The first boot writes these tables, because a reset fills them with stock values. A key override has no table yet.
+3. Keep a macro with text out of the code: the repository is public. The flash erases such a macro, and only `restore` brings it back. Tell the owner its number before the flash.
+4. Build, and let the owner flash both halves.
+5. Back up again to a new file and compare. A `.vil` file is one line of JSON, so `cmp` stops at the first difference and hides the rest. The move is complete when the macros from step 3 are the only difference:
+
+```bash
+cd ~/keyboard-firmware/layouts && ls old.vil new.vil && diff <(python3 -m json.tool old.vil) <(python3 -m json.tool new.vil)
+```
+
+- The reset button of the Vial settings tab writes the stock settings, not the ones from the code.
+- `restore <file.vil>` loads a backup without a build. It writes to the keyboard: ask the owner first. It waits up to 90 seconds until the owner holds the two unlock keys, so tell the owner to hold them before you start it.
 - A `.vil` file does not store layer names. A setting can change its meaning between firmware versions: 4.2.0 made LED timeout (317) an index instead of minutes and split scroll inversion (124) by axis. After a restore from an older firmware, check the settings that the tool reports.
 
 ## HID protocol
