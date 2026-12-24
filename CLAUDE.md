@@ -29,14 +29,15 @@ Sparse-checkout (cone mode) limits `keyboards/` to `keyboards/ergohaven/` and `l
 
 ## Build and flash
 
-1. Build once, and keep a copy whose name carries the version and the build time. `EH_PRINFO` types the same build time, so the owner can match a file to the keyboard:
+1. Build once, and keep a copy in `firmware/`, which git ignores. Its name carries the version and the build time. `EH_PRINFO` types the same build time, so the owner can match a file to the keyboard. The last command keeps the 5 newest files as the flash history, so run this block only for a build that you are going to flash:
 
 ```bash
 fw=ergohaven_hpd_rev2_v2_enc_ball_owner
 v() { sed -n "s/^#define $1 \"\(.*\)\"/\1/p" .build/obj_$fw/src/version.h; }
 qmk compile -kb ergohaven/hpd/rev2 -km v2_enc_ball_owner &&
-out=~/keyboard-firmware/${fw}_$(v QMK_VERSION | sed 's/-dirty$//')_$(v QMK_BUILDDATE | tr -d :).uf2 &&
-cp "$fw.uf2" "$out" && echo "$out"
+out=firmware/${fw}_$(v QMK_VERSION | sed 's/-dirty$//')_$(v QMK_BUILDDATE | tr -d :).uf2 &&
+mkdir -p firmware && cp "$fw.uf2" "$out" && echo "$out" &&
+ls -t firmware/*.uf2 | tail -n +6 | xargs rm -f
 ```
 
 2. Run `qmk flash <that file>` in the background. It waits up to 10 minutes for the `RPI-RP2` drive and writes the file.
